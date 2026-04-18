@@ -1,0 +1,17 @@
+{
+  "name": "mtproto-proxy-bot",
+  "version": "1.0.0",
+  "description": "Telegram bot for selling lifetime MTProto proxies with FreeKassa + CryptoBot payments",
+  "main": "bot.js",
+  "scripts": {
+    "start": "node bot.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.3.0",
+    "dotenv": "^16.4.5",
+    "qrcode": "^1.5.4"
+  }
+}

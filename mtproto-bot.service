@@ -1,0 +1,18 @@
+[Unit]
+Description=MTProto Proxy Seller Bot
+After=network.target docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/mtproto-bot
+EnvironmentFile=/opt/mtproto-bot/.env
+ExecStart=/usr/bin/node /opt/mtproto-bot/bot.js
+Restart=always
+RestartSec=5
+StandardOutput=append:/var/log/mtproto-bot.log
+StandardError=append:/var/log/mtproto-bot.log
+
+[Install]
+WantedBy=multi-user.target
