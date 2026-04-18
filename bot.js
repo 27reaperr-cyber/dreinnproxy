@@ -262,7 +262,9 @@ async function writeSecretsFile() {
     WHERE p.active = 1 AND u.is_banned = 0
   `).all();
   const list = rows.map(r => r.secret).join("\n") + "\n";
-  const file = path.join(path.dirname(MTG_CONFIG_PATH), "secrets.list");
+  const dir  = path.dirname(MTG_CONFIG_PATH);
+  const file = path.join(dir, "secrets.list");
+  await fsp.mkdir(dir, { recursive: true });   // создаём /opt/mtg если нет
   await fsp.writeFile(file, list, "utf8");
   return { file, count: rows.length };
 }
@@ -629,12 +631,13 @@ async function showAdmin(chatId, userId, messageId) {
     `${em("📅","calendar")} За сегодня: <b>${s.todayPaid.c}</b> на <b>${Number(s.todayPaid.s).toFixed(2)} ₽</b>\n\n` +
     `${em("🏷","tag")} Текущая цена: <b>${price()} ₽</b>`;
   const kb = [
-    [btn(`🏷 Изменить цену (${price()} ₽)`, "a_price")],
-    [btn("📣 Рассылка", "a_broadcast")],
-    [btn("🚫 Бан / разбан", "a_ban")],
-    [btn("🔄 Перезапустить mtg", "a_reload")],
-    [btn("📝 Изменить приветствие", "a_welcome")],
-    [btn("◀ В меню", "menu")],
+    [btn(`<tg-emoji emoji-id="${E.tag}">🏷</tg-emoji> Изменить цену (${price()} ₽)`, "a_price")],
+    [btn(`<tg-emoji emoji-id="${E.megaphone}">📣</tg-emoji> Рассылка`, "a_broadcast")],
+    [btn(`<tg-emoji emoji-id="${E.ban}">🚫</tg-emoji> Бан / разбан`, "a_ban")],
+    [btn(`<tg-emoji emoji-id="${E.gift}">🎁</tg-emoji> Выдать прокси пользователю`, "a_issue_proxy")],
+    [btn(`<tg-emoji emoji-id="${E.loading}">🔄</tg-emoji> Перезапустить mtg`, "a_reload")],
+    [btn(`<tg-emoji emoji-id="${E.write}">📝</tg-emoji> Изменить приветствие`, "a_welcome")],
+    [btn(`◁ В меню`, "menu")],
   ];
   return editMessage(chatId, messageId, text, kb);
 }
@@ -712,6 +715,57 @@ async function handleAdminText(msg) {
     return true;
   }
 
+  if (state.action === "issue_proxy") {
+    const id = Number(text);
+    if (!Number.isFinite(id) || id <= 0) {
+      await sendMessage(uid, `${em("❌","cross")} Нужен корректный Telegram ID (число).`); return true;
+    }
+    adminState.delete(uid);
+    // Убеждаемся, что пользователь есть в БД (создаём заглушку если нет)
+    const targetUser = getUser(id);
+    if (!targetUser) {
+      db.prepare(`INSERT OR IGNORE INTO users(id, username, first_name, created_at) VALUES(?,?,?,?)`)
+        .run(id, "", "", now());
+    }
+    if (targetUser && targetUser.is_banned) {
+      await sendMessage(uid, `${em("❌","cross")} Пользователь <code>${id}</code> заблокирован. Сначала разблокируйте.`);
+      return true;
+    }
+    try {
+      const existing = getActiveProxy(id);
+      if (existing) {
+        const links = proxyLink(existing.secret);
+        await sendMessage(uid,
+          `${em("ℹ️","info")} У пользователя <code>${id}</code> уже есть активный прокси.\n` +
+          `${em("🔑","lockClosed")} Секрет: <code>${existing.secret}</code>\n` +
+          `${em("🔗","link")} <a href="${links.tg}">tg://proxy</a>`);
+        return true;
+      }
+      const proxy = await issueProxy(id);
+      const links = proxyLink(proxy.secret);
+      // Уведомляем самого пользователя
+      const qrBuf = await QRCode.toBuffer(links.tg, { width: 512, margin: 2 });
+      const caption =
+        `${em("🎉","celebrate")} <b>Администратор выдал вам персональный MTProto-прокси!</b>\n\n` +
+        `${em("📡","link")} <b>Сервер:</b> <code>${escapeHtml(PROXY_HOST)}</code>\n` +
+        `${em("🔢","code")} <b>Порт:</b> <code>${PROXY_PORT}</code>\n` +
+        `${em("🔑","lockClosed")} <b>Секрет:</b> <code>${proxy.secret}</code>\n\n` +
+        `${em("👉","rightArrow")} <a href="${links.tg}">Подключиться одним тапом</a>\n\n` +
+        `${em("ℹ️","info")} Подписка <b>бессрочная</b>. Ссылкой никому не делитесь.`;
+      await tgSendPhoto(id, qrBuf, caption, {
+        inline_keyboard: [[btn("📱 Открыть в Telegram", links.tg, true)], [btn("🏠 В главное меню", "menu")]],
+      });
+      // Подтверждение админу
+      await sendMessage(uid,
+        `${em("✅","check")} Прокси выдан пользователю <code>${id}</code>.\n` +
+        `${em("🔑","lockClosed")} Секрет: <code>${proxy.secret}</code>\n` +
+        `${em("🔗","link")} <a href="${links.tg}">tg://proxy</a>`);
+    } catch (e) {
+      await sendMessage(uid, `${em("❌","cross")} Ошибка: ${escapeHtml(e.message)}`);
+    }
+    return true;
+  }
+
   return false;
 }
 
@@ -773,6 +827,7 @@ async function handleCallback(cq) {
     else if (data === "a_welcome" && isAdmin(uid))   { await promptAdminInput(chatId, uid, mid, "welcome",   "Отправьте новый текст приветствия:"); }
     else if (data === "a_broadcast" && isAdmin(uid)) { await promptAdminInput(chatId, uid, mid, "broadcast", "Отправьте сообщение для рассылки (HTML):"); }
     else if (data === "a_ban" && isAdmin(uid))       { await promptAdminInput(chatId, uid, mid, "ban",       "Отправьте Telegram ID для бан/разбан:"); }
+    else if (data === "a_issue_proxy" && isAdmin(uid)){ await promptAdminInput(chatId, uid, mid, "issue_proxy", `<tg-emoji emoji-id="${E.gift}">🎁</tg-emoji> Отправьте <b>Telegram ID</b> пользователя, которому нужно выдать прокси:`);}
     else if (data === "a_reload" && isAdmin(uid))    {
       const ok = await reloadMtg();
       await answerCb(cq.id, ok ? "mtg перезапущен" : "Ошибка перезапуска", true);
